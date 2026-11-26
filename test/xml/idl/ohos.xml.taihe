@@ -1,0 +1,80 @@
+/*
+ * Copyright (c) 2025 Huawei Device Co., Ltd.
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// enum BufferType {
+//     arr: ArrayBuffer;
+//     data: DataView;
+// }
+
+struct BufferType {
+    content: String;
+}
+
+interface XmlSerializer {
+    setAttributes(name: String, value: String): void;
+    addEmptyElement(name: String): void;
+    setDeclaration(): void;
+    startElement(name: String): void;
+    endElement(): void;
+    setNamespace(prefix: String, namespace_: String): void;
+    setComment(text: String): void;
+    setCDATA(text: String): void;
+    setText(text: String): void;
+    setDocType(text: String): void;
+}
+
+function makeXmlSerializer(buffer: BufferType, encoding: Optional<String>): XmlSerializer;
+
+enum EventType: i32 {
+    START_DOCUMENT,
+    END_DOCUMENT,
+    START_TAG,
+    END_TAG,
+    TEXT,
+    CDSECT,
+    COMMENT,
+    DOCDECL,
+    INSTRUCTION,
+    ENTITY_REFERENCE,
+    WHITESPACE,
+}
+
+interface ParseInfo {
+    getColumnNumber(): u32;
+    getDepth(): u32;
+    getLineNumber(): u32;
+    getName(): String;
+    getNamespace(): String;
+    getPrefix(): String;
+    getText(): String;
+    isEmptyElementTag(): bool;
+    isWhitespace(): bool;
+    getAttributeCount(): u32;
+}
+
+struct ParseOptions {
+    supportDoctype: Optional<bool>;
+    ignoreNameSpace: Optional<bool>;
+    tagValueCallbackFunction: Optional<(name: String, value: String) => bool>;
+    attributeValueCallbackFunction: Optional<(name: String, value: String) => bool>;
+    tokenValueCallbackFunction: Optional<(eventType: EventType, value: ParseInfo) => bool>;
+}
+
+interface XmlPullParser {
+    parse(option: ParseOptions): void;
+    parseXml(option: ParseOptions): void;
+}
+
+function makeXmlPullParser(buffer: BufferType, encoding: Optional<String>): XmlPullParser;

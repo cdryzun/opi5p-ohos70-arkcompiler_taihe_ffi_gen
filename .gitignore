@@ -1,0 +1,43 @@
+# Binaries
+build/
+build_bin/
+taihe_bin/
+*.exe
+
+# Distribution / packaging
+dist/
+*.egg-info/
+*.egg
+
+# Compiler
+__pycache__
+compiler/.antlr/
+compiler/taihe/parse/antlr
+
+# Generated at build time (setuptools-scm / TaiheBuildHook)
+compiler/taihe/_version.py
+
+# Coverage reports
+htmlcov/
+.coverage
+.coverage.*
+
+# Generated directories
+**/generated
+compile_flags.txt
+
+# files
+*.log
+
+# Visual Studio files and folder
+.vs/
+*.vcxproj
+*.vcxproj.user
+*.vcxproj.filters
+*.sln
+
+# Visual Studio Code files and folder
+.vscode/
+
+# cache folders
+.cache

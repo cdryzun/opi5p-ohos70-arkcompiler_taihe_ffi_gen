@@ -1,0 +1,42 @@
+/*
+ * Copyright (c) 2025 Huawei Device Co., Ltd.
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+enum U8StringEnum: @encoding("utf-8") String {
+    FOO = "foo",
+    BAR = "bar",
+}
+
+enum U16StringEnum: @encoding("utf-16") String {
+    FOO = "foo",
+    BAR = "bar",
+}
+
+enum CommonStringEnum: @encoding("common") String {
+    FOO = "foo",
+    BAR = "bar",
+}
+
+function U8StringEnumTest(e: U8StringEnum): U8StringEnum;
+function U16StringEnumTest(e: U16StringEnum): U16StringEnum;
+function CommonStringEnumTest(e: CommonStringEnum): CommonStringEnum;
+
+function concat(a: @encoding("utf-8") String, b: @encoding("utf-8") String): @encoding("utf-8") String;
+function to_i32(a: @encoding("utf-8") String): i32;
+function from_i32(a: i32): @encoding("utf-8") String;
+function show(): @encoding("utf-8") String;
+function echo_utf16(value: @encoding("utf-16") String): @encoding("utf-16") String;
+function echo_common(value: @encoding("common") String): @encoding("common") String;
+function add(a: i32, b: i32): i32;
+function sum(a: u32, b: u32): u32;

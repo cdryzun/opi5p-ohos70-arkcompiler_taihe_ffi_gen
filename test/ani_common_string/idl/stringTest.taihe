@@ -1,0 +1,43 @@
+/*
+ * Copyright (c) 2026 Huawei Device Co., Ltd.
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+enum U8StringEnum: @encoding("utf-8") String {
+    FOO = "foo",
+    BAR = "bar",
+}
+
+enum U16StringEnum: @encoding("utf-16") String {
+    FOO = "foo",
+    BAR = "bar",
+}
+
+enum CommonStringEnum: @encoding("common") String {
+    FOO = "foo",
+    BAR = "bar",
+}
+
+function U8StringEnumTest(e: U8StringEnum): U8StringEnum;
+function U16StringEnumTest(e: U16StringEnum): U16StringEnum;
+function CommonStringEnumTest(e: CommonStringEnum): CommonStringEnum;
+
+function StringTest(input: @encoding("utf-8") String): @encoding("utf-8") String;
+function U16StringTest(input: @encoding("utf-16") String): @encoding("utf-16") String;
+function CommonStringConvert(input: @encoding("common") String): @encoding("common") String;
+function TaiheU8StrTest(): @encoding("utf-8") String;
+function TaiheU16StrTest(): @encoding("utf-16") String;
+function CommonStringTest(): @encoding("common") String;
+function EqualProjectedStrings(utf8: @encoding("utf-8") String, utf16: @encoding("utf-16") String): bool;
+function Utf8ToUtf16(input: @encoding("utf-8") String): @encoding("utf-16") String;
+function Utf16ToUtf8(input: @encoding("utf-16") String): @encoding("utf-8") String;

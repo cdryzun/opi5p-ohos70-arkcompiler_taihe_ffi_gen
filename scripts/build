@@ -1,0 +1,419 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+#
+# Copyright (c) 2025 Huawei Device Co., Ltd.
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+import argparse
+from enum import Enum
+from functools import cache
+from io import StringIO
+import shutil
+import subprocess
+import sys
+import time
+from typing import TYPE_CHECKING, Final
+from pathlib import Path
+import platform
+import os
+
+# Directory for ".git"
+g_repo_dir = Path(__file__).parent.parent
+# Directory for "taihe"
+g_compiler_dir = g_repo_dir / "compiler"
+sys.path.insert(0, str(g_compiler_dir))
+
+# ruff: noqa
+from taihe.utils.resources import (
+    BUILTIN_RESOURCES,
+    DeploymentMode,
+    PythonBuild,
+    ResourceContext,
+)
+
+if TYPE_CHECKING:
+    # For lazy import
+    from taihe.utils.build_metadata import BuildMetadata
+
+
+from dataclasses import dataclass, field
+
+
+@dataclass(frozen=True)
+class BuildModeConfig:
+    exclude_compiler: list[str] = field(default_factory=list)
+    exclude_runtime: list[str] = field(default_factory=list)
+
+
+_BUILD_CONFIGS = {
+    "core": BuildModeConfig(
+        exclude_compiler=[
+            "taihe/codegen/ani",
+            "taihe/codegen/napi",
+            "taihe/cli/tryit.py",
+        ],
+        exclude_runtime=[
+            "src/taihe/runtime/runtime_ani.cpp",
+            "src/taihe/runtime/runtime_napi.cpp",
+            "include/taihe/platform/ani.hpp",
+            "include/taihe/platform/napi.hpp",
+        ],
+    ),
+    "sdk": BuildModeConfig(
+        exclude_compiler=[
+            "taihe/cli/tryit.py",
+        ],
+    ),
+    "lite": BuildModeConfig(
+        exclude_compiler=[
+            "taihe/codegen/modobj",
+            "taihe/cli/tryit.py",
+        ],
+    ),
+    "full": BuildModeConfig(),
+}
+
+
+class BuildMode(Enum):
+    FULL = "full"
+    CORE = "core"
+    SDK = "sdk"
+    LITE = "lite"
+
+    @property
+    def config(self) -> BuildModeConfig:
+        return _BUILD_CONFIGS[self.value]
+
+    @property
+    def exclude_compiler(self) -> list[str]:
+        return self.config.exclude_compiler
+
+    @property
+    def exclude_runtime(self) -> list[str]:
+        return self.config.exclude_runtime
+
+
+class Platform(Enum):
+    LINUX_X86_64 = "linux-x86_64"
+    WINDOWS_X86_64 = "windows-x86_64"
+    DARWIN_ARM64 = "darwin-arm64"
+    DARWIN_X86_64 = "darwin-x86_64"
+
+    def is_windows(self):
+        return self.value.startswith("windows-")
+
+
+def create_tar(
+    strip_version: bool,
+    in_dir: Path,
+    out_tgz: Path,
+    rename_root: str,
+    timestamp: float,
+):
+    if strip_version:
+        if platform.system() == "Darwin":
+            tar_cmd = ["tar", "--create", "--gzip", "--file", out_tgz]
+            # Rename the root directory.
+            tar_cmd += ["-s", f"/^{in_dir.name}/{rename_root}/"]
+            # Pass the root dir now.
+            tar_cmd += ["-C", in_dir.parent, in_dir.name]
+        else:
+            tar_cmd = ["tar", "--create", "--gzip", "--file", str(out_tgz)]
+            # Rename the root directory.
+            tar_cmd += ["--transform", f"s/^{in_dir.name}/{rename_root}/"]
+            # Pass the root dir now.
+            tar_cmd += ["-C", str(in_dir.parent), in_dir.name]
+    else:
+        tar_cmd = ["tar", "--create", "--gzip", "--format=gnu", "--file", out_tgz]
+        # Ensure consistent user name.
+        tar_cmd += ["--owner=0", "--group=0", "--numeric-owner"]
+        # Ensure consistent ordering and timestamp (2024-01-01)
+        tar_cmd += ["--sort=name", f"--mtime=@{timestamp}"]
+        # Rename the root directory.
+        tar_cmd += [f"--transform=s#^{in_dir.name}#{rename_root}#"]
+        # Pass the root dir now.
+        tar_cmd += ["-C", in_dir.parent, in_dir.name]
+
+    max_attempts = 6  # First attempt plus 5 retries.
+    for attempt in range(1, max_attempts + 1):
+        out_tgz.unlink(missing_ok=True)
+        try:
+            subprocess.run(tar_cmd, check=True, capture_output=True, text=True)
+            return
+        except subprocess.CalledProcessError as e:
+            if attempt < max_attempts:
+                print(f"Warning: tar failed on attempt {attempt}/{max_attempts}: {e}")
+                print(f"Command output: {e.stderr}")
+                time.sleep(0.5 * attempt)
+                continue
+
+            if e.returncode == 1:
+                if out_tgz.exists() and out_tgz.stat().st_size > 0:
+                    print("Warning: tar exited with code 1 after retries; ignoring.")
+                    print(f"Command output: {e.stderr}")
+                    return
+                print(
+                    "Error: tar exited with code 1 after retries "
+                    f"but package is missing or empty: {out_tgz}"
+                )
+                print(f"Command output: {e.stderr}")
+                raise
+
+            print(f"Error creating package after retries: {e}")
+            print(f"Command output: {e.stderr}")
+            raise
+        except Exception as e:
+            if attempt < max_attempts:
+                print(
+                    "Warning: unexpected error creating package "
+                    f"on attempt {attempt}/{max_attempts}: {e}"
+                )
+                time.sleep(0.5 * attempt)
+                continue
+
+            print(f"Unexpected error creating package after retries: {e}")
+            raise
+
+
+class PythonBundle:
+    """A prebuilt Python with bundled packages."""
+
+    def __init__(self, root_dir: Path, platform: Platform):
+        self.platform = platform
+        self.root_dir = root_dir.absolute()
+        self.pyrt_dir = self.root_dir / "lib" / PythonBuild.BUNDLE_DIR_NAME
+
+    @property
+    @cache
+    def sitepkg_dir(self) -> Path:
+        return next(self.pyrt_dir.glob("lib/python*/site-packages"))
+
+    def extract(self):
+        self.pyrt_dir.parent.mkdir(parents=True, exist_ok=True)
+        PythonBuild.resolve().extract_to(self.pyrt_dir, system=self.platform.value)
+
+    def install_package(self, wheel: Path):
+        # TODO: rm dummy scripts / fix shebang paths
+        env = os.environ.copy()
+        env["UV_CACHE_DIR"] = str(ResourceContext.instance().cache_dir / "uv-wheels")
+        env["UV_NO_INSTALLER_METADATA"] = "1"
+        uv_args = ["uv", "pip", "install", f"--target={self.sitepkg_dir}"]
+        uv_args += ["--", str(wheel)]
+        subprocess.run(uv_args, check=True, env=env)
+
+    def create_script(self, binary: str, pymod: str):
+        if self.platform.is_windows():
+            suffix_script = ".bat"
+            python_executable = "python3.11.exe"
+            path_separator = "\\"
+            template = (
+                "@echo off\n"
+                "set TAIHE_ROOT=%~dp0..\n"
+                '"%TAIHE_ROOT%\\_PYTHON_REL_" "%TAIHE_ROOT%\\_PYMOD_REL_" %*\n'
+            )
+        else:
+            suffix_script = ""
+            python_executable = "python3"
+            path_separator = "/"
+            template = (
+                "#!/bin/bash -eu\n"
+                'export TAIHE_ROOT="$(realpath $(dirname "$0")/..)"\n'
+                'exec "$TAIHE_ROOT/_PYTHON_REL_" "$TAIHE_ROOT/_PYMOD_REL_" "$@"\n'
+            )
+
+        python_path = self.pyrt_dir / "bin" / python_executable
+        python_rel = python_path.relative_to(self.root_dir)
+        pymod_path = (self.sitepkg_dir / pymod.replace(".", "/")).with_suffix(".py")
+        pymod_rel = pymod_path.relative_to(self.root_dir)
+        content = (
+            template.replace("_PYTHON_REL_", str(python_rel))
+            .replace("_PYMOD_REL_", str(pymod_rel))
+            .replace("/", path_separator)
+        )
+
+        prog = self.root_dir / "bin" / f"{binary}{suffix_script}"
+        prog.parent.mkdir(exist_ok=True)
+        prog.write_text(content)
+        prog.chmod(0o755)
+
+
+class Builder:
+    def __init__(self, pyproject_dir: Path, dist_dir: Path, build_mode: BuildMode):
+        self.pyproject_dir = pyproject_dir
+        self.dist_dir = dist_dir
+        self.brand: Final = "taihe"
+        self.build_mode = build_mode
+        self._has_built_compiler = False
+
+    @property
+    def metadata(self) -> "BuildMetadata":
+        # Perhaps we should use importlib to conform with self.pyproject_dir?
+        # Lazy import, after "rebuild_compiler"
+        from taihe.utils.build_metadata import BuildMetadata
+
+        return BuildMetadata.get()
+
+    @property
+    @cache
+    def release_note(self) -> str:
+        metadata = self.metadata
+        version_txt_buf = StringIO()
+        metadata.print_info(output=version_txt_buf, auto_exit=False)
+        return version_txt_buf.getvalue()
+
+    @property
+    @cache
+    def wheel(self) -> Path:
+        return next(self.dist_dir.glob(f"{self.brand}-{self.metadata.version}-*.whl"))
+
+    def rebuild_compiler(self):
+        if self._has_built_compiler:
+            return  # Only build once.
+        self._has_built_compiler = True
+        env = os.environ.copy()
+        env["TAIHE_CACHE_DIR"] = str(ResourceContext.instance().cache_dir)
+        subprocess.run(
+            ["uv", "build", "--wheel", "--out-dir", str(self.dist_dir)],
+            cwd=self.pyproject_dir,
+            check=True,
+            env=env,
+        )
+
+    def build(self, platform: Platform, strip_version: bool):
+        ### Preparation ###
+        self.rebuild_compiler()
+        dist_prefix = f"{self.brand}-{platform.value}"  # taihe-linux-x86_64
+        bundle_root = self.dist_dir / dist_prefix  # repo/dist/taihe-linux-x86_64
+        # bundle_out = repo/dist/taihe-linux-x86_64-0.35.0-20250701.tar.gz # adapt to pre built download scripts
+        if strip_version:
+            bundle_name = f"{dist_prefix}.tar.gz"
+        else:
+            bundle_name = f"{dist_prefix}-{self.metadata.version}-{self.metadata.build_date}.tar.gz"
+        bundle_out = self.dist_dir / bundle_name
+
+        # Clean up previous build ###
+        shutil.rmtree(bundle_root, ignore_errors=True)
+        bundle_root.mkdir()
+
+        ### Create the bundle ###
+        bundle = PythonBundle(bundle_root, platform)
+        bundle.extract()
+        bundle.install_package(self.wheel)
+        bundle.create_script("taihec", "taihe.cli.compiler")
+        if (
+            platform == Platform.LINUX_X86_64
+            and self.build_mode != BuildMode.CORE
+            and self.build_mode != BuildMode.SDK
+        ):
+            bundle.create_script("taihe-tryit", "taihe.cli.tryit")
+
+        ### Remove excluded compiler files ###
+        for pkg in self.build_mode.exclude_compiler:
+            path = bundle.sitepkg_dir / pkg
+            if not path.exists():
+                continue
+
+            if path.is_symlink():
+                print(f"Warning: Skipping symlink {path}")
+                continue
+
+            try:
+                if path.is_dir():
+                    shutil.rmtree(path)
+                else:
+                    path.unlink()
+                print(f"Removed: {path}")
+            except Exception as e:
+                print(f"Error: Failed to remove {path}: {e}")
+                raise
+
+        ### Move resources ###
+        src_ctx = ResourceContext(DeploymentMode.PKG, bundle.sitepkg_dir / "taihe/data")
+        dst_ctx = ResourceContext(DeploymentMode.BUNDLE, bundle.root_dir)
+        for r in BUILTIN_RESOURCES:
+            src = r.resolve_path(src_ctx)
+            dst = r.resolve_path(dst_ctx)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            src.rename(dst)
+
+        ### Remove excluded runtime files ###
+        for res in self.build_mode.exclude_runtime:
+            res_path = bundle.root_dir / res
+            if res_path.exists():
+                res_path.unlink()
+
+        ### Finalize ###
+        (bundle.root_dir / "version.txt").write_text(self.release_note)
+        create_tar(
+            strip_version,
+            bundle_root,
+            bundle_out,
+            rename_root=self.brand,
+            timestamp=self.metadata.build_time_utc,
+        )
+
+
+def clean_directory(directory: Path) -> None:
+    if not directory.exists():
+        return
+    shutil.rmtree(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Build the Taihe project.")
+    parser.add_argument(
+        "--system",
+        choices=[p.value for p in Platform],
+        nargs="*",
+        default=None,
+        help="Specify the system type to build for. Can be used multiple times.",
+    )
+    parser.add_argument(
+        "--mode",
+        choices=[m.value for m in BuildMode],
+        default=BuildMode.FULL.value,
+        help="Build mode.",
+    )
+    parser.add_argument(
+        "--output",
+        "-O",
+        dest="dst_dir",
+        type=Path,
+        default=g_repo_dir / "dist",
+        help="directory for build files",
+    )
+    parser.add_argument(
+        "--strip_version",
+        action="store_true",
+        help="Strip version number and date from the output package name, producing a generic package.",
+    )
+    parser.add_argument(
+        "--cache-path",
+        type=Path,
+        default=None,
+        help="Specify a custom cache directory for resources. Uses default path if not set.",
+    )
+    args = parser.parse_args()
+
+    clean_directory(args.dst_dir)
+
+    build_mode = BuildMode(args.mode)
+    ResourceContext.initialize(cache_dir=args.cache_path)
+    builder = Builder(g_repo_dir, args.dst_dir, build_mode)
+    for p in args.system or Platform:
+        builder.build(Platform(p), args.strip_version)
+
+
+if __name__ == "__main__":
+    main()
