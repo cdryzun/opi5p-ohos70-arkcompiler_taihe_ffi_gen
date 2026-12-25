@@ -209,6 +209,8 @@ class PythonBundle:
         env["UV_NO_INSTALLER_METADATA"] = "1"
         uv_args = ["uv", "pip", "install", f"--target={self.sitepkg_dir}"]
         uv_args += ["--", str(wheel)]
+        env.setdefault("UV_DEFAULT_INDEX", "https://repo.huaweicloud.com/repository/pypi/simple")
+        env.setdefault("UV_INDEX_URL", "https://repo.huaweicloud.com/repository/pypi/simple")
         subprocess.run(uv_args, check=True, env=env)
 
     def create_script(self, binary: str, pymod: str):
